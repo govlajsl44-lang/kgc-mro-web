@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<meta name="theme-color" content="#0E4D2C" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="KGC Smart MRO" />
+<meta name="description" content="KGC 스마트 설비 정비 관리 시스템" />
+<title>KGC Smart MRO</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable.min.css" />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,300..600,0..1,0" />
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:#DDE3DA;font-family:'Pretendard Variable',Pretendard,system-ui,sans-serif;color:#17211B}
+  a{color:#0E5A34;text-decoration:none}a:hover{color:#14653A}
+  .ms{font-family:'Material Symbols Outlined';font-weight:normal;font-style:normal;line-height:1;display:inline-block;white-space:nowrap;-webkit-font-feature-settings:'liga';font-feature-settings:'liga';-webkit-font-smoothing:antialiased}
+  ::-webkit-scrollbar{width:0;height:0}
+  input,button,textarea,select{font-family:inherit}
+  @keyframes pulseAlarm{0%,100%{box-shadow:0 0 0 0 rgba(209,69,59,.5)}50%{box-shadow:0 0 0 8px rgba(209,69,59,0)}}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @keyframes barGrow{from{width:0}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<!-- ===================== 설정 ===================== -->
+<script>
+  Babel.registerPreset('react-classic', { presets: [[Babel.availablePresets['react'], { runtime: 'classic' }]] });
+  // Supabase 프로젝트 값 (키 교체 시 여기만 수정)
+  window.SUPA_URL = 'https://mpbcsmckmyjjelyfxiuk.supabase.co';
+  window.SUPA_KEY = 'sb_publishable_HugvgLttufNx1DYgDvdkvw_Mm1uc-i8';
+  window.GEMINI_MODEL = 'gemini-1.5-flash';
+</script>
+
+<!-- ===================== 앱 (React) ===================== -->
+<script type="text/babel" data-presets="react-classic">
+const { useState, useEffect, useRef } = React;
+const sb = window.supabase.createClient(window.SUPA_URL, window.SUPA_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+
+const TEAMS = {
+  '부여공장': ['제품 1팀', '제품 2팀', '시설에너지 관리팀', '공정개선팀', '지원팀', '산업안전 보건팀'],
+  '원주공장': ['생산팀', '시설에너지 관리팀', '지원팀'],
+};
+const SOP = [
+  { title: '1. 작업 전 확인 사항', items: ['작업자는 반드시 규정된 보호구(안전모, 안전화 등)를 착용해야 합니다.', '기계 주변에 인화성 물질이나 장애물이 없는지 육안으로 확인합니다.', '컨베이어 및 구동부 연결 상태를 점검합니다.'] },
+  { title: '2. 정상 가동 (기동) 절차', items: ['메인 전원 차단기를 [ON] 위치로 전환합니다.', '제어 패널에서 시스템 [초기화(Reset)] 버튼을 누릅니다.', '오류 알람이 발생하지 않는지 30초간 대기하며 패널을 모니터링합니다.', '[운전(Start)] 버튼을 눌러 공정을 시작합니다.'] },
+  { title: '3. 비상 상황 발생 시 조치', items: ['기계적 소음·타는 냄새·빨간 경고등이 켜질 경우 즉시 [비상정지(EMG)] 버튼을 누릅니다.', '현장 통제 후 MRO 앱을 통해 [시설에너지관리팀 긴급 호출]을 진행합니다.', '임의로 기계를 분해하거나 조작하지 않습니다.'] },
+];
+const today = () => new Date().toISOString().slice(0, 10);
+const uniq = a => [...new Set(a)];
+
+function profileOf(u) {
+  const md = u.user_metadata || {};
+  const email = (u.email || '').toLowerCase();
+  const name = md.display_name || email.split('@')[0] || '사용자';
+  const factory = md.factory || '', dept = md.team || '';
+  const isMaster = /admin|master/.test(email);
+  const isFacility = dept === '시설에너지 관리팀';
+  return { name, email, factory, dept, isMaster, isFacility, canControl: isMaster || isFacility };
+}
+async function callGemini(parts) {
+  const key = localStorage.getItem('kgc_gemini_key') || '';
+  if (!key) throw new Error('NO_KEY');
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${window.GEMINI_MODEL}:generateContent?key=${encodeURIComponent(key)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts }] }),
+  });
+  const j = await res.json();
+  if (j.error) throw new Error(j.error.message || 'Gemini 오류');
+  return (j.candidates?.[0]?.content?.parts?.[0]?.text) || '(응답이 비어 있습니다)';
+}
+
+const C = { green: '#0E5A34', deep: '#0E4D2C', lime: '#7DB94A', amber: '#D99A2E', red: '#D1453B', bg: '#F4F6F2' };
+const Icon = ({ n, s = 22, c }) => <span className="ms" style={{ fontSize: s, color: c }}>{n}</span>;
+
+function App() {
+  const [booting, setBooting] = useState(true);
+  const [session, setSession] = useState(null);
+  const [user, setUser] = useState(null);
+  const [mode, setMode] = useState('login');
+  const [form, setForm] = useState({ email: '', pw: '', name: '', factory: '부여공장', dept: '제품 1팀' });
+  const [auth, setAuth] = useState({ msg: '', type: 'error', busy: false });
+
+  const [tab, setTab] = useState('home');
+  const [equipStep, setEquipStep] = useState('factory');
+  const [aiTab, setAiTab] = useState('vision');
+  const [moreView, setMoreView] = useState('menu');
+  const [sel, setSel] = useState({ factory: '', dept: '', line: '', machine: null });
+
+  const [machines, setMachines] = useState([]);
+  const [parts, setParts] = useState([]);
+  const [logs, setLogs] = useState([]);
+  const [dataMsg, setDataMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const [visionImg, setVisionImg] = useState(null);
+  const [vision, setVision] = useState({ state: 'idle', result: '', error: '' });
+  const [chat, setChat] = useState([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const fileRef = useRef(null);
+
+  useEffect(() => {
+    sb.auth.getSession().then(({ data }) => {
+      if (data?.session) onAuthed(data.session); else setBooting(false);
+    }).catch(() => setBooting(false));
+  }, []);
+
+  function onAuthed(s) { const u = profileOf(s.user); setSession(s); setUser(u); setBooting(false); setTab('home'); setAuth({ msg: '', type: 'error', busy: false }); loadData(); }
+
+  async function loadData() {
+    setDataMsg('');
+    try {
+      const [m, p, l] = await Promise.all([
+        sb.from('machines').select('*'),
+        sb.from('spare_parts').select('*'),
+        sb.from('maintenance_logs').select('*').order('log_date', { ascending: false }).order('id', { ascending: false }),
+      ]);
+      const err = m.error || p.error || l.error;
+      setMachines(m.data || []); setParts(p.data || []); setLogs(l.data || []);
+      if (err) setDataMsg(err.message);
+    } catch (e) { setDataMsg('데이터 로드 실패: ' + (e.message || e)); }
+  }
+
+  async function doLogin() {
+    if (auth.busy) return;
+    if (!form.email.trim() || !form.pw) { setAuth({ msg: '이메일과 비밀번호를 입력하세요.', type: 'error', busy: false }); return; }
+    setAuth({ msg: '', type: 'error', busy: true });
+    try {
+      if (mode === 'signup') {
+        if (!form.name.trim()) { setAuth({ msg: '성명을 입력하세요.', type: 'error', busy: false }); return; }
+        const { error } = await sb.auth.signUp({ email: form.email.trim(), password: form.pw, options: { data: { display_name: form.name.trim(), factory: form.factory, team: form.dept } } });
+        if (error) return setAuth({ msg: '가입 실패: ' + error.message, type: 'error', busy: false });
+        setMode('login'); setAuth({ msg: '회원가입 완료! 로그인 해주세요. (이메일 인증이 필요할 수 있습니다)', type: 'ok', busy: false });
+      } else {
+        const { data, error } = await sb.auth.signInWithPassword({ email: form.email.trim(), password: form.pw });
+        if (error) return setAuth({ msg: '로그인 실패: 아이디/비밀번호를 확인하세요.', type: 'error', busy: false });
+        onAuthed(data.session);
+      }
+    } catch (e) { setAuth({ msg: '오류: ' + (e.message || e), type: 'error', busy: false }); }
+  }
+  async function logout() { try { await sb.auth.signOut(); } catch (e) {} setSession(null); setUser(null); setMode('login'); setForm({ ...form, email: '', pw: '' }); setTab('home'); setMoreView('menu'); setMachines([]); setParts([]); setLogs([]); }
+
+  // ---- helpers ----
+  const logsFor = n => logs.filter(l => l.machine_name === n);
+  function statusOf(n) {
+    const ls = logsFor(n);
+    if (ls.length && /\[정비 요청\]/.test(String(ls[0].content || ''))) return { key: 'request', short: '정비요청', color: C.red, dot: C.red };
+    if (parts.filter(p => p.machine_name === n).some(p => (p.stock || 0) <= 2)) return { key: 'stock', short: '재고부족', color: C.amber, dot: C.amber };
+    return { key: 'ok', short: '정상 가동', color: C.green, dot: '#3F9B5E' };
+  }
+  function scoped() {
+    if (!user) return [];
+    if (user.isMaster) return machines;
+    if (user.isFacility) return machines.filter(m => m.factory === user.factory);
+    return machines.filter(m => m.factory === user.factory && m.dept === user.dept);
+  }
+  const workerTag = () => user.isMaster ? `[관리자] ${user.name}` : `[${user.factory}] ${user.dept} / ${user.name}`;
+
+  async function insertLog(machine, part, content) {
+    setBusy(true);
+    try {
+      const { error } = await sb.from('maintenance_logs').insert({ log_date: today(), machine_name: machine, part_name: part, worker_name: workerTag(), content });
+      if (error) alert('저장 실패: ' + error.message);
+      await loadData();
+    } catch (e) { alert('오류: ' + (e.message || e)); }
+    setBusy(false);
+  }
+  const isRequested = m => { const ls = m ? logsFor(m.machine_name) : []; return ls.length && /\[정비 요청\]/.test(String(ls[0].content || '')); };
+
+  async function replacePart(p) {
+    if ((p.stock || 0) <= 0) return alert('재고가 부족합니다.');
+    setBusy(true);
+    const { error } = await sb.from('spare_parts').update({ stock: (p.stock || 1) - 1 }).eq('id', p.id);
+    if (error) { alert('교체 실패: ' + error.message); setBusy(false); return; }
+    await insertLog(p.machine_name, p.part_name, '신품 교체 완료 및 사이클 리셋.');
+  }
+  async function adjustPart(p) {
+    const v = prompt('창고 보관 수량 보정', String(p.stock || 0)); if (v === null) return;
+    const n = parseInt(v, 10); if (isNaN(n) || n < 0) return alert('올바른 숫자를 입력하세요.');
+    setBusy(true);
+    const { error } = await sb.from('spare_parts').update({ stock: n }).eq('id', p.id);
+    if (error) { alert('보정 실패: ' + error.message); setBusy(false); return; }
+    await insertLog(p.machine_name, p.part_name, `재고 수량 보정: ${n} EA`);
+  }
+
+  function setGeminiKey() {
+    const cur = localStorage.getItem('kgc_gemini_key') || '';
+    const v = prompt('Gemini API 키를 입력하세요 (브라우저에 저장됩니다)', cur);
+    if (v === null) return; localStorage.setItem('kgc_gemini_key', v.trim()); forceRerender(x => x + 1);
+  }
+  const [, forceRerender] = useState(0);
+
+  function pickImage() { fileRef.current?.click(); }
+  function onFile(e) {
+    const f = e.target.files?.[0]; if (!f) return;
+    const r = new FileReader();
+    r.onload = () => { setVisionImg({ dataUrl: r.result, b64: String(r.result).split(',')[1], mime: f.type }); setVision({ state: 'idle', result: '', error: '' }); };
+    r.readAsDataURL(f);
+  }
+  async function diagnose() {
+    if (!visionImg) return alert('먼저 사진을 선택하세요.');
+    if (!(localStorage.getItem('kgc_gemini_key') || '')) return setGeminiKey();
+    const mName = sel.machine?.machine_name || '설비';
+    setVision({ state: 'loading', result: '', error: '' });
+    try {
+      const text = await callGemini([
+        { text: `이 사진은 [${mName}] 기계의 부품 또는 상태를 찍은 것입니다. 현재 상태를 진단하고 파손·마모·이상 증상이 있는지 한국어로 전문적으로 설명하고, 권장 조치를 제시해주세요.` },
+        { inline_data: { mime_type: visionImg.mime || 'image/jpeg', data: visionImg.b64 } },
+      ]);
+      setVision({ state: 'done', result: text, error: '' });
+    } catch (e) { setVision({ state: 'error', result: '', error: e.message === 'NO_KEY' ? 'Gemini API 키가 필요합니다.' : ('진단 오류: ' + e.message) }); }
+  }
+  function openChat() { setTab('ai'); setAiTab('chat'); if (!chat.length) setChat([{ role: 'ai', text: `안녕하세요! [${sel.machine?.machine_name || '설비'}] 전담 정비 어시스턴트입니다. 무엇을 도와드릴까요?` }]); }
+  async function sendChat() {
+    const t = chatInput.trim(); if (!t || chatBusy) return;
+    if (!(localStorage.getItem('kgc_gemini_key') || '')) return setGeminiKey();
+    const mName = sel.machine?.machine_name || '설비';
+    const hist = [...chat, { role: 'user', text: t }];
+    setChat(hist); setChatInput(''); setChatBusy(true);
+    try {
+      const historyText = hist.slice(0, -1).map(m => `${m.role}: ${m.text}`).join('\n');
+      const text = await callGemini([{ text: `너는 공장 설비 [${mName}] 전문 엔지니어이자 정비 도우미야. 작업자의 질문에 친절하고 전문적으로 한국어로 대답해줘.\n\n이전 대화:\n${historyText}\n\n사용자: ${t}` }]);
+      setChat([...hist, { role: 'ai', text }]); setChatBusy(false);
+    } catch (e) { setChat([...hist, { role: 'ai', text: e.message === 'NO_KEY' ? '⚠️ Gemini API 키를 먼저 설정해주세요.' : ('⚠️ 오류: ' + e.message) }]); setChatBusy(false); }
+  }
+
+  // ---- navigation ----
+  function goTab(t) {
+    setMoreView('menu'); setAiTab('vision');
+    if (t === 'equip') {
+      if (user.isMaster) { setEquipStep('factory'); setSel({ factory: '', dept: '', line: '', machine: null }); }
+      else if (user.isFacility) setEquipStep('facility');
+      else { setEquipStep('line'); setSel(s => ({ factory: user.factory, dept: user.dept, line: '', machine: s.machine })); }
+    }
+    setTab(t);
+  }
+  const equipOrder = () => user?.isMaster ? ['factory', 'dept', 'line', 'machine', 'monitor'] : ['line', 'machine', 'monitor'];
+  function goBack() {
+    if (tab === 'equip') { const o = equipOrder(); const i = o.indexOf(equipStep); if (i > 0) setEquipStep(o[i - 1]); }
+    else if (tab === 'more' && moreView !== 'menu') setMoreView('menu');
+    else if (tab === 'ai' && aiTab === 'chat') setAiTab('vision');
+  }
+  function openMachine(m) { setSel({ factory: m.factory, dept: m.dept, line: m.line, machine: m }); setTab('equip'); setEquipStep('monitor'); }
+
+  if (booting) return <Splash />;
+
+  // ============ RENDER ============
+  const S = { display: 'flex', flexDirection: 'column', width: 'min(460px,100vw)', height: '100vh', maxHeight: '100vh', background: C.bg, boxShadow: '0 20px 60px rgba(14,77,44,.22)', overflow: 'hidden', position: 'relative' };
+  const wrap = { minHeight: '100vh', display: 'flex', justifyContent: 'center', alignItems: 'stretch', background: '#DDE3DA' };
+
+  if (!session) return <div style={wrap}><div style={S}><Login {...{ mode, setMode, form, setForm, auth, doLogin }} /></div></div>;
+
+  const sc = scoped();
+  const scNames = new Set(sc.map(m => m.machine_name));
+  const reqAlerts = sc.filter(m => statusOf(m.machine_name).key === 'request').map(m => ({ color: C.red, icon: 'warning', title: m.machine_name + ' 정비 요청', desc: `${m.factory} · ${m.dept} · ${m.line}`, time: '접수' }));
+  const stockAlerts = parts.filter(p => scNames.has(p.machine_name) && (p.stock || 0) <= 2).map(p => ({ color: C.amber, icon: 'inventory', title: p.part_name + ' 재고 부족', desc: `${p.machine_name} · 보유 ${p.stock || 0} EA`, time: '발주 필요' }));
+  const alerts = [...reqAlerts, ...stockAlerts].slice(0, 8);
+
+  const header = headerInfo();
+  function headerInfo() {
+    const st = { factory: '공장 선택', dept: '담당 팀 선택', line: '생산 라인 선택', machine: '정비 대상 기기 선택' };
+    let title = 'KGC Smart MRO', sub = `${user.factory || ''} · ${user.dept || ''}`, back = false, logo = true;
+    if (tab === 'equip') {
+      if (equipStep === 'monitor' && sel.machine) { title = sel.machine.machine_name; sub = `${sel.factory} · ${sel.line}`; back = true; logo = false; }
+      else if (equipStep === 'facility') { title = '설비 라우팅'; sub = ''; logo = false; }
+      else { title = '설비 라우팅'; sub = st[equipStep]; back = equipStep !== equipOrder()[0]; logo = !back; }
+    } else if (tab === 'inventory') { title = '자산 관제 · 소모품'; sub = sel.machine ? sel.machine.machine_name : (user.factory || ''); logo = false; }
+    else if (tab === 'ai') { title = 'AI 진단 · 어시스턴트'; sub = sel.machine ? sel.machine.machine_name : '설비 미선택'; back = aiTab === 'chat'; logo = false; }
+    else if (tab === 'more') { logo = false; if (moreView === 'menu') { title = '더보기'; sub = ''; } else { back = true; title = { log: '정비 일지', control: '통합 관제 센터', profile: '내 정보', sop: 'SOP 지침서' }[moreView]; sub = ''; } }
+    return { title, sub, back, logo };
+  }
+
+  const ctx = { user, machines, parts, logs, sel, setSel, tab, setTab, equipStep, setEquipStep, aiTab, setAiTab, moreView, setMoreView, statusOf, logsFor, scoped, scNames, alerts, reqAlerts, stockAlerts, goTab, openMachine, insertLog, isRequested, replacePart, adjustPart, busy, visionImg, vision, pickImage, diagnose, setGeminiKey, openChat, chat, chatInput, setChatInput, chatBusy, sendChat, workerTag, logout, dataMsg, C, Icon, uniq, SOP };
+
+  return (
+    <div style={wrap}><div style={S}>
+      <Header {...header} onBack={goBack} onReload={loadData} />
+      <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden' }}>
+        {tab === 'home' && <Home {...ctx} />}
+        {tab === 'equip' && equipStep !== 'monitor' && <Routing {...ctx} />}
+        {tab === 'equip' && equipStep === 'monitor' && <Monitor {...ctx} />}
+        {tab === 'inventory' && <Inventory {...ctx} />}
+        {tab === 'ai' && aiTab === 'vision' && <Vision {...ctx} fileRef={fileRef} onFile={onFile} />}
+        {tab === 'ai' && aiTab === 'chat' && <ChatView {...ctx} />}
+        {tab === 'more' && moreView === 'menu' && <More {...ctx} />}
+        {tab === 'more' && moreView === 'log' && <LogView {...ctx} />}
+        {tab === 'more' && moreView === 'control' && <Control {...ctx} />}
+        {tab === 'more' && moreView === 'profile' && <Profile {...ctx} />}
+        {tab === 'more' && moreView === 'sop' && <SopView {...ctx} />}
+      </div>
+      <Nav tab={tab} goTab={goTab} />
+    </div></div>
+  );
+}
+
+/* ---------- 공통 컴포넌트 ---------- */
+function Splash() {
+  return <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'linear-gradient(165deg,#0E4D2C,#093019)', flexDirection: 'column', gap: 20 }}>
+    <div style={{ position: 'relative', width: 90, height: 90 }}>
+      <div style={{ position: 'absolute', inset: 0, borderRadius: 26, background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 26, color: '#0E4D2C', animation: 'pulseAlarm 1.5s infinite' }}>KGC</div>
+    </div>
+    <div style={{ color: '#9FD1B0', fontSize: 14, fontWeight: 600 }}>로딩 중…</div>
+  </div>;
+}
+function Header({ title, sub, back, logo, onBack, onReload }) {
+  return <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 10, height: 58, padding: '0 8px 0 6px', background: C.deep, color: '#fff', zIndex: 5 }}>
+    {back && <button onClick={onBack} style={btnIcon}><Icon n="arrow_back_ios_new" s={24} c="#fff" /></button>}
+    {logo && <div style={{ width: 38, height: 38, marginLeft: 8, borderRadius: 11, background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 15, color: C.deep, letterSpacing: '-.5px' }}>KGC</div>}
+    <div style={{ flex: 1, minWidth: 0, paddingLeft: 4 }}>
+      <div style={{ fontSize: 16.5, fontWeight: 700, letterSpacing: '-.3px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</div>
+      {sub && <div style={{ fontSize: 11.5, color: '#9FD1B0', fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sub}</div>}
+    </div>
+    <button onClick={onReload} style={btnIcon}><Icon n="refresh" s={23} c="#fff" /></button>
+  </div>;
+}
+const btnIcon = { width: 44, height: 44, border: 'none', background: 'transparent', color: '#fff', borderRadius: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' };
+
+function Nav({ tab, goTab }) {
+  const defs = [['home', 'home', '홈'], ['equip', 'precision_manufacturing', '설비'], ['inventory', 'inventory_2', '자산'], ['ai', 'smart_toy', 'AI 진단'], ['more', 'menu', '더보기']];
+  return <div style={{ flex: 'none', display: 'flex', background: '#fff', borderTop: '1px solid #E7EAE4', padding: '6px 4px 8px', zIndex: 5 }}>
+    {defs.map(([k, ic, lb]) => {
+      const on = tab === k;
+      return <button key={k} onClick={() => goTab(k)} style={{ flex: 1, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, padding: '5px 2px' }}>
+        <Icon n={ic} s={25} c={on ? C.green : '#A2ABA3'} /><span style={{ fontSize: 10.5, fontWeight: on ? 700 : 500, color: on ? C.green : '#A2ABA3' }}>{lb}</span>
+      </button>;
+    })}
+  </div>;
+}
+
+/* ---------- 로그인 ---------- */
+function Login({ mode, setMode, form, setForm, auth, doLogin }) {
+  const isSignup = mode === 'signup';
+  const set = k => e => setForm(f => ({ ...f, [k]: e.target.value }));
+  const inp = { width: '100%', height: 48, padding: '0 14px', border: '1.5px solid #E1E6DD', borderRadius: 13, fontSize: 15, marginBottom: 14, outline: 'none', background: '#FAFBF9' };
+  const lb = { display: 'block', fontSize: 12, fontWeight: 600, color: '#38443C', marginBottom: 6 };
+  return <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', justifyContent: 'center', padding: '32px 28px', background: 'linear-gradient(165deg,#0E4D2C 0%,#0B3D23 60%,#093019 100%)', position: 'relative', overflow: 'hidden' }}>
+    <div style={{ position: 'absolute', top: -70, right: -60, width: 220, height: 220, borderRadius: '50%', background: 'radial-gradient(circle,rgba(125,185,74,.35),transparent 70%)' }} />
+    <div style={{ position: 'relative', textAlign: 'center', marginBottom: 28 }}>
+      <div style={{ fontSize: 44, fontWeight: 800, color: '#fff', letterSpacing: '-1px' }}>KGC</div>
+      <div style={{ fontSize: 30, fontWeight: 700, letterSpacing: '-.5px' }}><span style={{ color: '#8FCB4E' }}>Smart</span> <span style={{ color: '#E0A63A' }}>MRO</span></div>
+      <div style={{ marginTop: 16, fontSize: 13, color: '#9FD1B0', fontWeight: 500 }}>스마트 설비 정비 관리 시스템</div>
+    </div>
+    <div style={{ position: 'relative', background: '#fff', borderRadius: 22, padding: '24px 22px', boxShadow: '0 18px 50px rgba(0,0,0,.3)' }}>
+      <div style={{ fontSize: 19, fontWeight: 700 }}>{isSignup ? '회원가입' : '로그인'}</div>
+      <div style={{ fontSize: 12.5, color: '#6C776F', marginBottom: 20 }}>{isSignup ? '소속 정보를 입력해 계정을 생성하세요' : '계정 정보로 안전하게 접속하세요'}</div>
+      {isSignup && <>
+        <label style={lb}>성명</label>
+        <input value={form.name} onChange={set('name')} placeholder="홍길동" style={inp} />
+        <div style={{ display: 'flex', gap: 10 }}>
+          <div style={{ flex: 1 }}><label style={lb}>소속 공장</label>
+            <select value={form.factory} onChange={e => setForm(f => ({ ...f, factory: e.target.value, dept: TEAMS[e.target.value][0] }))} style={{ ...inp, padding: '0 10px' }}>{Object.keys(TEAMS).map(f => <option key={f}>{f}</option>)}</select></div>
+          <div style={{ flex: 1 }}><label style={lb}>소속 팀</label>
+            <select value={form.dept} onChange={set('dept')} style={{ ...inp, padding: '0 10px' }}>{TEAMS[form.factory].map(t => <option key={t}>{t}</option>)}</select></div>
+        </div>
+      </>}
+      <label style={lb}>이메일</label>
+      <input value={form.email} onChange={set('email')} type="email" placeholder="admin@kgc.com" style={inp} />
+      <label style={lb}>비밀번호</label>
+      <input value={form.pw} onChange={set('pw')} onKeyDown={e => e.key === 'Enter' && doLogin()} type="password" placeholder="••••••••" style={{ ...inp, marginBottom: 16 }} />
+      {auth.msg && <div style={{ fontSize: 12.5, fontWeight: 600, color: auth.type === 'ok' ? C.green : '#B23A31', background: auth.type === 'ok' ? '#E6EFE7' : '#FDECEA', borderRadius: 11, padding: '11px 13px', marginBottom: 14, lineHeight: 1.45 }}>{auth.msg}</div>}
+      <button onClick={doLogin} style={{ width: '100%', height: 52, border: 'none', borderRadius: 14, background: auth.busy ? '#6C8F79' : C.green, color: '#fff', fontSize: 16, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>{auth.busy ? '처리 중…' : (isSignup ? '가입하고 시작하기' : '로그인')}<Icon n={auth.busy ? 'hourglass_top' : 'arrow_forward'} s={20} c="#fff" /></button>
+      <div style={{ textAlign: 'center', marginTop: 18, fontSize: 13, color: '#6C776F' }}>{isSignup ? '이미 계정이 있으신가요?' : '아직 계정이 없으신가요?'} <span onClick={() => setMode(isSignup ? 'login' : 'signup')} style={{ color: C.green, fontWeight: 700, cursor: 'pointer' }}>{isSignup ? '로그인' : '회원가입'}</span></div>
+    </div>
+  </div>;
+}
+
+/* ---------- 홈 ---------- */
+function Home({ user, scoped, reqAlerts, stockAlerts, alerts, goTab, setTab, setMoreView, Icon }) {
+  const sc = scoped();
+  const card = { border: '1px solid #E7EAE4', background: '#fff', borderRadius: 16, padding: '14px 8px', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 7 };
+  return <div style={{ padding: '16px 16px 24px' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+      <div style={{ width: 46, height: 46, borderRadius: 14, background: 'linear-gradient(135deg,#0E5A34,#7DB94A)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 700, fontSize: 17 }}>{(user.name || 'K')[0]}</div>
+      <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 16, fontWeight: 700 }}>{user.name}님</div><div style={{ fontSize: 12.5, color: '#6C776F' }}>{user.factory} · {user.dept}</div></div>
+      <div style={{ fontSize: 12, color: '#8A948C', textAlign: 'right' }}>{today().slice(5)}<br /><span style={{ color: C.green, fontWeight: 600 }}>{user.isMaster ? '마스터 관리자' : (user.isFacility ? '시설관리팀' : '현장 작업자')}</span></div>
+    </div>
+    <div style={{ position: 'relative', borderRadius: 18, overflow: 'hidden', height: 150, marginBottom: 18, background: 'linear-gradient(135deg,#12643A,#0F5732)' }}>
+      <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(180deg,rgba(11,61,35,.1),rgba(11,61,35,.82))' }} />
+      <div style={{ position: 'absolute', left: 16, bottom: 14, right: 16, color: '#fff' }}>
+        <div style={{ fontSize: 11, fontWeight: 600, color: '#9FD1B0', letterSpacing: '.5px' }}>담당 범위</div>
+        <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: '-.5px' }}>{user.isMaster ? '전체 공장' : user.factory}</div>
+        <div style={{ display: 'flex', gap: 14, marginTop: 6, fontSize: 12 }}>
+          <span><b style={{ fontSize: 15 }}>{sc.length}</b> 설비</span>
+          <span style={{ color: '#F09B94' }}><b style={{ fontSize: 15 }}>{reqAlerts.length}</b> 정비요청</span>
+          <span style={{ color: '#F2C15A' }}><b style={{ fontSize: 15 }}>{stockAlerts.length}</b> 재고부족</span>
+        </div>
+      </div>
+    </div>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 10, marginBottom: 20 }}>
+      <button onClick={() => goTab('equip')} style={card}><Icon n="precision_manufacturing" s={26} c={C.green} /><span style={{ fontSize: 12, fontWeight: 600, color: '#38443C' }}>설비 라우팅</span></button>
+      <button onClick={() => goTab('ai')} style={card}><Icon n="smart_toy" s={26} c={C.lime} /><span style={{ fontSize: 12, fontWeight: 600, color: '#38443C' }}>AI 진단</span></button>
+      {user.canControl
+        ? <button onClick={() => { setTab('more'); setMoreView('control'); }} style={{ ...card, border: '1px solid #EAD9B0', background: '#FDF9EF' }}><Icon n="dashboard" s={26} c={C.amber} /><span style={{ fontSize: 12, fontWeight: 600, color: '#B98319' }}>관제 센터</span></button>
+        : <button onClick={() => goTab('equip')} style={card}><Icon n="inventory_2" s={26} c={C.amber} /><span style={{ fontSize: 12, fontWeight: 600, color: '#38443C' }}>자산 관제</span></button>}
+    </div>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}><div style={{ fontSize: 15, fontWeight: 700 }}>실시간 알림</div><div style={{ fontSize: 12, color: '#8A948C' }}>정비요청 · 재고부족</div></div>
+    {alerts.length ? <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>{alerts.map((a, i) => <AlertRow key={i} a={a} />)}</div>
+      : <div style={{ textAlign: 'center', padding: '26px 16px', color: '#9DAE9D', fontSize: 13, background: '#fff', border: '1px solid #E7EAE4', borderRadius: 14 }}><Icon n="check_circle" s={30} c="#B7C0B8" /><div style={{ marginTop: 6 }}>현재 처리할 알림이 없습니다.</div></div>}
+  </div>;
+}
+function AlertRow({ a }) {
+  return <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', background: '#fff', border: '1px solid #E7EAE4', borderLeft: `4px solid ${a.color}`, borderRadius: 14, padding: '13px 14px' }}>
+    <Icon n={a.icon} s={22} c={a.color} />
+    <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 14, fontWeight: 700, color: '#26302A' }}>{a.title}</div><div style={{ fontSize: 12.5, color: '#6C776F', marginTop: 2 }}>{a.desc}</div></div>
+    <div style={{ fontSize: 11, color: '#A2ABA3', whiteSpace: 'nowrap' }}>{a.time}</div>
+  </div>;
+}
+
+/* ---------- 라우팅 ---------- */
+function Routing({ user, machines, sel, setSel, equipStep, setEquipStep, statusOf, openMachine, setTab, setMoreView, uniq }) {
+  if (equipStep === 'facility') return <div style={{ padding: '16px 16px 24px' }}>
+    <div style={{ background: '#fff', border: '1px solid #E7EAE4', borderRadius: 18, padding: '26px 20px', textAlign: 'center', marginTop: 20 }}>
+      <Icon n="shield" s={44} c={C.amber} /><div style={{ fontSize: 16, fontWeight: 800, marginTop: 10 }}>시설에너지관리팀</div>
+      <div style={{ fontSize: 13, color: '#6C776F', marginTop: 6, lineHeight: 1.55 }}>개별 설비 라우팅 대신 전체 설비를 통합 관리하는 관제 센터를 이용하세요.</div>
+      <button onClick={() => { setTab('more'); setMoreView('control'); }} style={{ marginTop: 18, border: 'none', background: C.green, color: '#fff', borderRadius: 14, padding: '13px 22px', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>통합 관제 센터 입장</button>
+    </div></div>;
+
+  const st = { factory: '공장 선택', dept: '담당 팀 선택', line: '생산 라인 선택', machine: '정비 대상 기기 선택' };
+  const desc = { factory: '공장을 선택하세요.', dept: '담당 팀을 선택하세요.', line: '정비할 생산 라인을 선택하세요.', machine: '모니터링할 설비를 선택하세요.' };
+  const pick = (lv, v) => { if (lv === 'factory') { setSel(s => ({ ...s, factory: v, dept: '', line: '' })); setEquipStep('dept'); } else if (lv === 'dept') { setSel(s => ({ ...s, dept: v, line: '' })); setEquipStep('line'); } else { setSel(s => ({ ...s, line: v })); setEquipStep('machine'); } };
+
+  let items = [], isMachine = false, mList = [];
+  if (equipStep === 'factory') items = uniq(machines.map(m => m.factory).filter(Boolean)).map(f => ({ name: f, meta: `${uniq(machines.filter(m => m.factory === f).map(m => m.dept)).length}개 팀 · 설비 ${machines.filter(m => m.factory === f).length}대`, icon: 'factory', on: () => pick('factory', f) }));
+  else if (equipStep === 'dept') items = uniq(machines.filter(m => m.factory === sel.factory).map(m => m.dept).filter(Boolean)).map(d => ({ name: d, meta: `라인 ${uniq(machines.filter(m => m.factory === sel.factory && m.dept === d).map(m => m.line)).length}개`, icon: 'groups', on: () => pick('dept', d) }));
+  else if (equipStep === 'line') { const base = machines.filter(m => m.factory === (sel.factory || user.factory) && m.dept === (sel.dept || user.dept)); items = uniq(base.map(m => m.line).filter(Boolean)).map(l => ({ name: l, meta: `설비 ${base.filter(m => m.line === l).length}대`, icon: 'conveyor_belt', on: () => pick('line', l) })); }
+  else { isMachine = true; mList = machines.filter(m => m.factory === (sel.factory || user.factory) && m.dept === (sel.dept || user.dept) && m.line === sel.line); }
+
+  const crumbs = [];
+  if (sel.factory && equipStep !== 'factory') crumbs.push(sel.factory);
+  if (sel.dept && ['line', 'machine'].includes(equipStep)) crumbs.push(sel.dept);
+  if (sel.line && equipStep === 'machine') crumbs.push(sel.line);
+
+  return <div style={{ padding: '16px 16px 24px' }}>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 16, fontSize: 12.5 }}>
+      {crumbs.map((c, i) => <React.Fragment key={i}><span style={{ padding: '5px 11px', background: '#E6EFE7', color: C.green, borderRadius: 20, fontWeight: 600 }}>{c}</span><Icon n="chevron_right" s={16} c="#B7C0B8" /></React.Fragment>)}
+      <span style={{ padding: '5px 11px', background: C.green, color: '#fff', borderRadius: 20, fontWeight: 600 }}>{st[equipStep]}</span>
+    </div>
+    <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '-.4px', marginBottom: 4 }}>{st[equipStep]}</div>
+    <div style={{ fontSize: 13, color: '#6C776F', marginBottom: 18 }}>{desc[equipStep]}</div>
+    {!isMachine ? (items.length ? <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>{items.map((it, i) =>
+      <button key={i} onClick={it.on} style={{ display: 'flex', alignItems: 'center', gap: 14, width: '100%', textAlign: 'left', background: '#fff', border: '1px solid #E7EAE4', borderRadius: 15, padding: 16, cursor: 'pointer' }}>
+        <Icon n={it.icon} s={24} c={C.green} /><div style={{ flex: 1 }}><div style={{ fontSize: 15, fontWeight: 700 }}>{it.name}</div><div style={{ fontSize: 12, color: '#8A948C', marginTop: 1 }}>{it.meta}</div></div><Icon n="chevron_right" s={22} c="#C4CDC5" />
+      </button>)}</div> : <Empty text="해당 범위에 등록된 항목이 없습니다." />)
+      : (mList.length ? <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>{mList.map(m => {
+        const s = statusOf(m.machine_name); const img = (m.machine_image_url || '').startsWith('http');
+        return <button key={m.id} onClick={() => openMachine(m)} style={{ textAlign: 'left', background: '#fff', border: '1px solid #E7EAE4', borderRadius: 16, padding: 0, overflow: 'hidden', cursor: 'pointer' }}>
+          <div style={{ height: 84, background: img ? `url('${m.machine_image_url}') center/cover` : '#EAF0E9', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative' }}>{!img && <Icon n="precision_manufacturing" s={34} c="#9DAE9D" />}<span style={{ position: 'absolute', top: 8, right: 8, width: 9, height: 9, borderRadius: '50%', background: s.dot, border: '1.5px solid #fff' }} /></div>
+          <div style={{ padding: '11px 12px 13px' }}><div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>{m.machine_name}</div><div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 5 }}><span style={{ fontSize: 11, fontWeight: 700, color: s.color }}>{s.short}</span><span style={{ fontSize: 11, color: '#A2ABA3' }}>· {m.line}</span></div></div>
+        </button>;
+      })}</div> : <Empty text="등록된 설비가 없습니다." />)}
+  </div>;
+}
+function Empty({ text }) { return <div style={{ textAlign: 'center', padding: '30px 16px', color: '#9DAE9D', fontSize: 13, background: '#fff', border: '1px solid #E7EAE4', borderRadius: 14 }}><Icon n="search_off" s={32} c="#B7C0B8" /><div style={{ marginTop: 6 }}>{text}</div></div>; }
+
+/* ---------- 모니터 ---------- */
+function Monitor({ sel, statusOf, logsFor, parts, isRequested, insertLog, busy, setTab, openChat, Icon }) {
+  const m = sel.machine || {};
+  const s = statusOf(m.machine_name);
+  const risk = parts.filter(p => p.machine_name === m.machine_name && (p.stock || 0) <= 2).length;
+  const requested = isRequested(m);
+  const defect = 3.8, avg = 1.5, warn = defect > avg;
+  const recent = logsFor(m.machine_name).slice(0, 3);
+  const img = (m.machine_image_url || '').startsWith('http');
+  const stat = { background: '#fff', border: '1px solid #E7EAE4', borderRadius: 16, padding: 15 };
+  return <div style={{ padding: '0 0 24px' }}>
+    <div style={{ height: 120, background: img ? `url('${m.machine_image_url}') center/cover` : 'linear-gradient(135deg,#12643A,#0F5732)', position: 'relative', display: 'flex', alignItems: 'flex-end', padding: '14px 16px' }}>
+      <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(180deg,rgba(11,61,35,.15),rgba(11,61,35,.75))' }} />
+      <div style={{ color: '#fff', position: 'relative' }}><div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '-.4px' }}>{m.machine_name}</div><div style={{ fontSize: 12.5, color: '#B7E0C4', marginTop: 2 }}>{sel.factory} · {sel.dept} · {sel.line}</div></div>
+    </div>
+    <div style={{ padding: 16 }}>
+      {warn && <div style={{ display: 'flex', gap: 12, alignItems: 'center', background: '#FDECEA', border: '1.5px solid #F1B7B1', borderRadius: 16, padding: '14px 15px', marginBottom: 16, animation: 'pulseAlarm 1.6s infinite' }}><Icon n="warning" s={28} c={C.red} /><div style={{ flex: 1 }}><div style={{ fontSize: 14.5, fontWeight: 800, color: '#B23A31' }}>불량률 경고</div><div style={{ fontSize: 12.5, color: '#994039', marginTop: 1 }}>현재 {defect}% · 평균 {avg}% 초과. 즉시 점검이 필요합니다.</div></div></div>}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 11, marginBottom: 16 }}>
+        <div style={stat}><div style={lblS}>기계 상태</div><div style={{ display: 'flex', alignItems: 'center', gap: 7, marginTop: 8 }}><span style={{ width: 10, height: 10, borderRadius: '50%', background: s.color }} /><span style={{ fontSize: 18, fontWeight: 800, color: s.color }}>{s.short}</span></div></div>
+        <div style={stat}><div style={lblS}>현재 생산량</div><div style={{ marginTop: 6 }}><span style={{ fontSize: 22, fontWeight: 800 }}>12,500</span><span style={{ fontSize: 12, color: '#8A948C', fontWeight: 600 }}> 개</span></div></div>
+        <div style={stat}><div style={lblS}>불량률</div><div style={{ marginTop: 6 }}><span style={{ fontSize: 22, fontWeight: 800, color: warn ? C.red : C.green }}>{defect}%</span><span style={{ fontSize: 11, color: '#A2ABA3', fontWeight: 600 }}> / 평균 {avg}%</span></div></div>
+        <div style={{ ...stat, border: risk > 0 ? '1px solid #F1B7B1' : '1px solid #E7EAE4' }}><div style={lblS}>위험 소모품</div><div style={{ marginTop: 6 }}><span style={{ fontSize: 22, fontWeight: 800, color: risk > 0 ? C.red : C.green }}>{risk}</span><span style={{ fontSize: 12, color: '#8A948C', fontWeight: 600 }}> 건</span></div></div>
+      </div>
+      {requested
+        ? <><div style={{ background: '#FDECEA', border: '1px solid #F1B7B1', borderRadius: 16, padding: '14px 15px', marginBottom: 12, display: 'flex', gap: 10, alignItems: 'center' }}><Icon n="emergency_share" s={24} c={C.red} /><div style={{ fontSize: 13, fontWeight: 600, color: '#B23A31' }}>시설에너지관리팀에 긴급 정비 요청이 접수되어 있습니다.</div></div>
+          <button disabled={busy} onClick={() => insertLog(m.machine_name, '기기 전체', '[조치 완료] 시설팀 정비가 완료되어 호출을 해제합니다.')} style={{ width: '100%', height: 52, border: 'none', borderRadius: 16, background: busy ? '#6C8F79' : C.green, color: '#fff', fontSize: 15, fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 9, marginBottom: 16 }}><Icon n="task_alt" s={22} c="#fff" />{busy ? '처리 중…' : '정비 완료 (호출 해제)'}</button></>
+        : <button disabled={busy} onClick={() => insertLog(m.machine_name, '기기 전체', '[정비 요청] 현장 작업자가 긴급 정비를 요청했습니다.')} style={{ width: '100%', height: 54, border: 'none', borderRadius: 16, background: busy ? '#C77' : C.red, color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 9, marginBottom: 16, boxShadow: '0 8px 20px rgba(209,69,59,.28)' }}><Icon n="emergency" s={24} c="#fff" />{busy ? '전송 중…' : '시설에너지관리팀 긴급 호출'}</button>}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 11, marginBottom: 20 }}>
+        <button onClick={() => setTab('inventory')} style={rowBtn}><Icon n="inventory_2" s={20} c={C.green} />자산 관제</button>
+        <button onClick={openChat} style={rowBtn}><Icon n="smart_toy" s={20} c={C.lime} />AI 엔지니어</button>
+      </div>
+      <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>최근 정비 이력</div>
+      {recent.length ? <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>{recent.map((l, i) => { const p = String(l.log_date).split('-'); return <div key={i} style={{ display: 'flex', gap: 12, background: '#fff', border: '1px solid #E7EAE4', borderRadius: 13, padding: '12px 14px' }}><div style={{ textAlign: 'center', minWidth: 42 }}><div style={{ fontSize: 11, color: '#8A948C' }}>{p[1]}월</div><div style={{ fontSize: 17, fontWeight: 800, color: C.green, lineHeight: 1 }}>{p[2]}</div></div><div style={{ flex: 1, borderLeft: '1px solid #EDF0EA', paddingLeft: 12 }}><div style={{ fontSize: 13.5, fontWeight: 700 }}>{l.part_name}</div><div style={{ fontSize: 12, color: '#6C776F', marginTop: 2 }}>{l.content} · {l.worker_name}</div></div></div>; })}</div>
+        : <div style={{ fontSize: 13, color: '#9DAE9D', padding: 14, background: '#fff', border: '1px solid #E7EAE4', borderRadius: 13 }}>등록된 정비 일지가 없습니다.</div>}
+    </div>
+  </div>;
+}
+const lblS = { fontSize: 12, color: '#8A948C', fontWeight: 600 };
+const rowBtn = { border: '1px solid #E7EAE4', background: '#fff', borderRadius: 14, padding: 13, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontSize: 13.5, fontWeight: 700, color: '#38443C' };
+
+/* ---------- 자산 관제 ---------- */
+function Inventory({ sel, parts, logsFor, replacePart, adjustPart, goTab, insertLog, workerTag, Icon }) {
+  const m = sel.machine;
+  if (!m) return <div style={{ padding: '16px 16px 24px' }}><div style={{ background: '#fff', border: '1px solid #E7EAE4', borderRadius: 18, padding: '26px 20px', textAlign: 'center', marginTop: 20 }}><Icon n="precision_manufacturing" s={42} c="#9DAE9D" /><div style={{ fontSize: 15, fontWeight: 700, marginTop: 10 }}>설비를 먼저 선택하세요</div><div style={{ fontSize: 12.5, color: '#8A948C', marginTop: 5 }}>자산·소모품은 선택한 설비 기준으로 조회됩니다.</div><button onClick={() => goTab('equip')} style={{ marginTop: 16, border: 'none', background: C.green, color: '#fff', borderRadius: 13, padding: '12px 20px', fontSize: 13.5, fontWeight: 700, cursor: 'pointer' }}>설비 라우팅으로 이동</button></div></div>;
+
+  const list = parts.filter(p => p.machine_name === m.machine_name);
+  const low = list.filter(p => (p.stock || 0) <= 2).length;
+  const monthsBetween = d => { if (!d) return null; const a = new Date(d), b = new Date(); return (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth()); };
+  async function addPart() {
+    const name = prompt('부품명 (part_name)'); if (!name?.trim()) return;
+    const spec = prompt('규격/재질 (spec)', '') || '';
+    const life = parseInt(prompt('권장 수명 (월)', '12') || '12', 10);
+    const stock = parseInt(prompt('초기 재고 (EA)', '1') || '1', 10);
+    const { error } = await sb.from('spare_parts').insert({ machine_name: m.machine_name, part_name: name.trim(), spec: spec.trim() || null, life_m: isNaN(life) ? 12 : life, stock: isNaN(stock) ? 1 : stock });
+    if (error) return alert('등록 실패: ' + error.message);
+    await insertLog(m.machine_name, name.trim(), `신규 부품 등록: ${name.trim()}`);
+  }
+  return <div style={{ padding: '16px 16px 24px' }}>
+    <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+      <div style={{ flex: 1, background: C.green, color: '#fff', borderRadius: 14, padding: '14px 16px' }}><div style={{ fontSize: 12, color: '#9FD1B0', fontWeight: 600 }}>관리 품목</div><div style={{ fontSize: 24, fontWeight: 800, marginTop: 2 }}>{list.length}</div></div>
+      <div style={{ flex: 1, background: '#fff', border: '1px solid #F1B7B1', borderRadius: 14, padding: '14px 16px' }}><div style={{ fontSize: 12, color: '#B23A31', fontWeight: 600 }}>위험 소모품 (≤2)</div><div style={{ fontSize: 24, fontWeight: 800, marginTop: 2, color: C.red }}>{low}</div></div>
+    </div>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}><div style={{ fontSize: 15, fontWeight: 700 }}>{m.machine_name} · 소모품</div><button onClick={addPart} style={{ display: 'flex', alignItems: 'center', gap: 5, border: '1px solid #C7DCCB', background: '#EAF3EC', color: C.green, borderRadius: 10, padding: '7px 12px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}><Icon n="add" s={18} c={C.green} />신규 등록</button></div>
+    {list.length ? <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>{list.map(p => {
+      const repl = logsFor(m.machine_name).filter(l => l.part_name === p.part_name && /(교체|리셋)/.test(String(l.content || '')));
+      const last = repl.length ? repl[0].log_date : null;
+      const elapsed = monthsBetween(last), life = p.life_m || 0;
+      const remain = life ? Math.max(0, life - (elapsed == null ? 0 : elapsed)) : 0;
+      const pct = life ? Math.round(remain / life * 100) : 100;
+      const bar = pct <= 15 ? C.red : (pct <= 40 ? C.amber : C.lime);
+      const lowP = (p.stock || 0) <= 2;
+      const sColor = (p.stock || 0) === 0 ? C.red : (lowP ? C.amber : C.green);
+      return <div key={p.id} style={{ background: '#fff', border: '1px solid #E7EAE4', borderRadius: 16, padding: 15 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}><div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 14.5, fontWeight: 700 }}>{p.part_name}</div><div style={{ fontSize: 12, color: '#8A948C', marginTop: 2 }}>{p.spec || '규격 미지정'} · 권장수명 {life}개월</div><div style={{ fontSize: 11.5, color: '#A2ABA3', marginTop: 3 }}>최근 교체 {last || '기록 없음'}</div></div><div style={{ textAlign: 'right' }}><div style={{ fontSize: 11, color: '#8A948C' }}>보유</div><div style={{ fontSize: 17, fontWeight: 800, color: sColor, lineHeight: 1.1 }}>{p.stock || 0} EA</div></div></div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12 }}><div style={{ flex: 1, height: 8, background: '#EDF0EA', borderRadius: 6, overflow: 'hidden' }}><div style={{ height: '100%', width: pct + '%', background: bar, borderRadius: 6, animation: 'barGrow .7s ease' }} /></div><div style={{ fontSize: 11.5, fontWeight: 700, color: bar, minWidth: 92, textAlign: 'right' }}>잔여수명 {life ? remain + '개월' : '기록없음'}</div></div>
+        <div style={{ display: 'flex', gap: 8, marginTop: 12 }}><button onClick={() => replacePart(p)} style={{ flex: 1, border: 'none', background: C.green, color: '#fff', borderRadius: 11, padding: 10, fontSize: 12.5, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}><Icon n="autorenew" s={17} c="#fff" />교체 확정</button><button onClick={() => adjustPart(p)} style={{ border: '1px solid #E1E6DD', background: '#fff', color: '#38443C', borderRadius: 11, padding: '10px 14px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}>재고 보정</button></div>
+        {lowP && <div style={{ marginTop: 10, fontSize: 11.5, color: '#B23A31', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5 }}><Icon n="error" s={15} c="#B23A31" />재고가 부족합니다. 발주가 필요합니다.</div>}
+      </div>;
+    })}</div> : <Empty text="이 설비에 등록된 부품이 없습니다. [신규 등록]으로 추가하세요." />}
+  </div>;
+}
+
+/* ---------- AI 비전 ---------- */
+function Vision({ sel, visionImg, vision, pickImage, diagnose, setAiTab, openChat, setGeminiKey, fileRef, onFile, Icon }) {
+  const keySet = !!(localStorage.getItem('kgc_gemini_key') || '');
+  return <div style={{ padding: '16px 16px 24px' }}>
+    <input type="file" accept="image/*" ref={fileRef} onChange={onFile} style={{ display: 'none' }} />
+    <Tabs active="vision" setAiTab={setAiTab} openChat={openChat} />
+    {!keySet && <div style={{ display: 'flex', gap: 10, alignItems: 'center', background: '#FDF6E9', border: '1px solid #EAD9B0', borderRadius: 14, padding: '13px 15px', marginBottom: 14 }}><Icon n="key" s={22} c="#B98319" /><div style={{ flex: 1 }}><div style={{ fontSize: 13, fontWeight: 700, color: '#8A6410' }}>Gemini API 키 설정 필요</div><div style={{ fontSize: 11.5, color: '#A6832A' }}>AI 진단을 사용하려면 키를 등록하세요.</div></div><button onClick={setGeminiKey} style={{ border: 'none', background: '#B98319', color: '#fff', borderRadius: 10, padding: '8px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>등록</button></div>}
+    <div style={{ fontSize: 13, color: '#6C776F', marginBottom: 14, lineHeight: 1.5 }}>현장 기기·부품을 촬영하거나 업로드하면 <b style={{ color: C.green }}>Google Gemini</b>가 파손·마모 상태를 진단합니다. <span style={{ color: '#8A948C' }}>({sel.machine?.machine_name || '설비'})</span></div>
+    {visionImg && <div style={{ borderRadius: 16, overflow: 'hidden', marginBottom: 12, border: '1px solid #E7EAE4' }}><img src={visionImg.dataUrl} style={{ width: '100%', display: 'block', maxHeight: 260, objectFit: 'cover' }} /></div>}
+    <div style={{ border: '2px dashed #C4CDC5', borderRadius: 18, background: '#fff', padding: '26px 20px', textAlign: 'center', marginBottom: 14 }}>
+      <Icon n="add_a_photo" s={40} c="#9DAE9D" /><div style={{ fontSize: 14, fontWeight: 700, marginTop: 8, color: '#38443C' }}>사진 촬영 또는 업로드</div>
+      <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 14 }}>
+        <button onClick={pickImage} style={{ border: 'none', background: C.green, color: '#fff', borderRadius: 12, padding: '11px 18px', fontSize: 13.5, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 7 }}><Icon n="photo_camera" s={19} c="#fff" />사진 선택</button>
+        <button onClick={diagnose} style={{ border: `1px solid ${visionImg ? '#C7DCCB' : '#E1E6DD'}`, background: visionImg ? '#EAF3EC' : '#F1F4EF', color: visionImg ? C.green : '#A2ABA3', borderRadius: 12, padding: '11px 18px', fontSize: 13.5, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 7 }}><Icon n="biotech" s={19} />진단 시작</button>
+      </div>
+    </div>
+    {vision.state === 'loading' && <div style={{ display: 'flex', alignItems: 'center', gap: 12, background: '#fff', border: '1px solid #E7EAE4', borderRadius: 16, padding: 18 }}><Icon n="progress_activity" s={26} c={C.lime} /><div><div style={{ fontSize: 14, fontWeight: 700 }}>Gemini가 이미지를 분석 중…</div><div style={{ fontSize: 12, color: '#8A948C' }}>마모·파손 패턴 해독</div></div></div>}
+    {vision.state === 'done' && <div style={{ background: '#fff', border: '1px solid #E7EAE4', borderRadius: 18, overflow: 'hidden', animation: 'fadeUp .4s ease' }}><div style={{ display: 'flex', alignItems: 'center', gap: 10, background: C.deep, color: '#fff', padding: '13px 16px' }}><Icon n="verified" s={22} c="#8FCB4E" /><div style={{ fontSize: 14.5, fontWeight: 700 }}>AI 진단 결과</div></div><div style={{ padding: 16, fontSize: 13.5, color: '#33413A', lineHeight: 1.65, whiteSpace: 'pre-wrap' }}>{vision.result}</div></div>}
+    {vision.state === 'error' && <div style={{ background: '#FDECEA', border: '1px solid #F1B7B1', borderRadius: 14, padding: 14, fontSize: 12.5, color: '#B23A31', lineHeight: 1.5 }}>{vision.error}</div>}
+  </div>;
+}
+function Tabs({ active, setAiTab, openChat }) {
+  const t = (on) => ({ flex: 1, border: 'none', borderRadius: 10, padding: 10, fontSize: 13.5, fontWeight: 700, cursor: 'pointer', background: on ? '#fff' : 'transparent', color: on ? C.green : '#8A948C', boxShadow: on ? '0 1px 3px rgba(0,0,0,.08)' : 'none' });
+  return <div style={{ display: 'flex', background: '#EAEEE8', borderRadius: 13, padding: 4, marginBottom: 18 }}><button onClick={() => setAiTab('vision')} style={t(active === 'vision')}>AI 비전 진단</button><button onClick={openChat} style={t(active === 'chat')}>AI 챗봇</button></div>;
+}
+
+/* ---------- AI 챗봇 ---------- */
+function ChatView({ sel, chat, chatInput, setChatInput, chatBusy, sendChat, setAiTab, openChat, Icon }) {
+  return <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div style={{ flex: 'none', padding: '12px 16px 0' }}><Tabs active="chat" setAiTab={setAiTab} openChat={openChat} /></div>
+    <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ alignSelf: 'center', fontSize: 11.5, color: '#A2ABA3', background: '#EAEEE8', padding: '5px 12px', borderRadius: 20 }}>{sel.machine?.machine_name || '설비'} 전담 AI 엔지니어</div>
+      {chat.map((c, i) => c.role === 'user'
+        ? <div key={i} style={{ alignSelf: 'flex-end', maxWidth: '82%', background: C.green, color: '#fff', padding: '11px 14px', borderRadius: '16px 16px 4px 16px', fontSize: 13.5, lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>{c.text}</div>
+        : <div key={i} style={{ alignSelf: 'flex-start', maxWidth: '82%', background: '#fff', color: '#26302A', padding: '11px 14px', borderRadius: '16px 16px 16px 4px', fontSize: 13.5, lineHeight: 1.55, boxShadow: '0 1px 2px rgba(0,0,0,.05)', whiteSpace: 'pre-wrap' }}>{c.text}</div>)}
+      {chatBusy && <div style={{ alignSelf: 'flex-start', background: '#fff', padding: '11px 16px', borderRadius: '16px 16px 16px 4px', boxShadow: '0 1px 2px rgba(0,0,0,.05)' }}><Icon n="progress_activity" s={20} c={C.lime} /></div>}
+    </div>
+    <div style={{ flex: 'none', display: 'flex', gap: 8, padding: '12px 14px', borderTop: '1px solid #E7EAE4', background: '#fff' }}>
+      <input value={chatInput} onChange={e => setChatInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && sendChat()} placeholder="정비 관련 질문을 입력하세요" style={{ flex: 1, height: 46, border: '1.5px solid #E1E6DD', borderRadius: 23, padding: '0 18px', fontSize: 14, outline: 'none', background: '#FAFBF9' }} />
+      <button onClick={sendChat} style={{ width: 46, height: 46, border: 'none', borderRadius: '50%', background: C.green, color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Icon n="send" s={22} c="#fff" /></button>
+    </div>
+  </div>;
+}
+
+/* ---------- 더보기 ---------- */
+function More({ user, setMoreView, logout, Icon }) {
+  const menu = [
+    { icon: 'history', color: C.green, label: '정비 일지', desc: '정비 이력 조회 · 기록', v: 'log' },
+    { icon: 'description', color: C.lime, label: 'SOP 표준 작업 지침서', desc: '대외비 · 보안 문서', v: 'sop' },
+    ...(user.canControl ? [{ icon: 'dashboard', color: C.amber, label: '통합 관제 센터', desc: '전체 설비 통합 모니터링', v: 'control' }] : []),
+    { icon: 'person', color: C.green, label: '내 정보', desc: `${user.factory} · ${user.dept}`, v: 'profile' },
+  ];
+  return <div style={{ padding: '16px 16px 24px' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 13, background: '#fff', border: '1px solid #E7EAE4', borderRadius: 18, padding: 16, marginBottom: 16 }}>
+      <div style={{ width: 52, height: 52, borderRadius: 16, background: 'linear-gradient(135deg,#0E5A34,#7DB94A)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 700, fontSize: 19 }}>{(user.name || 'K')[0]}</div>
+      <div style={{ flex: 1 }}><div style={{ fontSize: 16.5, fontWeight: 700 }}>{user.name}</div><div style={{ fontSize: 12.5, color: '#6C776F' }}>{user.factory} · {user.dept}</div></div>
+      {user.canControl && <span style={{ fontSize: 11, fontWeight: 700, color: '#B98319', background: '#FDF6E9', padding: '5px 10px', borderRadius: 20 }}>{user.isMaster ? '관리자' : '시설팀'}</span>}
+    </div>
+    <div style={{ background: '#fff', border: '1px solid #E7EAE4', borderRadius: 18, overflow: 'hidden' }}>
+      {menu.map((m, i) => <button key={i} onClick={() => setMoreView(m.v)} style={{ display: 'flex', alignItems: 'center', gap: 14, width: '100%', textAlign: 'left', background: 'transparent', border: 'none', borderBottom: '1px solid #F0F2ED', padding: 16, cursor: 'pointer' }}><Icon n={m.icon} s={23} c={m.color} /><div style={{ flex: 1 }}><div style={{ fontSize: 14.5, fontWeight: 700, color: '#26302A' }}>{m.label}</div><div style={{ fontSize: 12, color: '#8A948C', marginTop: 1 }}>{m.desc}</div></div><Icon n="chevron_right" s={22} c="#C4CDC5" /></button>)}
+    </div>
+    <button onClick={logout} style={{ width: '100%', marginTop: 16, border: '1px solid #E7EAE4', background: '#fff', color: '#B23A31', borderRadius: 14, padding: 15, fontSize: 14, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}><Icon n="logout" s={20} c="#B23A31" />로그아웃</button>
+  </div>;
+}
+
+/* ---------- 정비 일지 ---------- */
+function LogView({ user, logs, scNames, sel, insertLog, Icon }) {
+  const list = logs.filter(l => user.isMaster ? true : scNames.has(l.machine_name)).slice(0, 40);
+  function addLog() {
+    const machine = sel.machine ? sel.machine.machine_name : (prompt('설비명 (machine_name)') || '').trim();
+    if (!machine) return;
+    const part = prompt('정비 부품 (part_name)', '기기 전체') || '기기 전체';
+    const content = prompt('작업 내용'); if (!content?.trim()) return;
+    insertLog(machine, part, content.trim());
+  }
+  return <div style={{ padding: '16px 16px 24px' }}>
+    <button onClick={addLog} style={{ width: '100%', border: 'none', background: C.green, color: '#fff', borderRadius: 14, padding: 14, fontSize: 14, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, marginBottom: 18 }}><Icon n="note_add" s={20} c="#fff" />신규 정비 이력 제출</button>
+    {list.length ? <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>{list.map((l, i) => {
+      const accent = /\[정비 요청\]/.test(String(l.content || '')) ? C.red : (/\[조치 완료\]/.test(String(l.content || '')) ? C.green : '#C7DCCB');
+      return <div key={i} style={{ background: '#fff', border: '1px solid #E7EAE4', borderLeft: `4px solid ${accent}`, borderRadius: 15, padding: 15 }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}><span style={{ fontSize: 12.5, fontWeight: 700, color: C.green }}>{l.log_date}</span><span style={{ fontSize: 11, color: '#8A948C', background: '#F1F4EF', padding: '3px 9px', borderRadius: 20 }}>{l.worker_name}</span></div><div style={{ fontSize: 14, fontWeight: 700 }}>{l.machine_name} · {l.part_name}</div><div style={{ fontSize: 13, color: '#6C776F', marginTop: 3, lineHeight: 1.5 }}>{l.content}</div></div>;
+    })}</div> : <Empty text="등록된 정비 일지가 없습니다." />}
+  </div>;
+}
+
+/* ---------- 관제 센터 ---------- */
+function Control({ user, machines, parts, statusOf, openMachine, Icon }) {
+  if (!user.canControl) return <div style={{ padding: '16px 16px 24px' }}><div style={{ background: '#fff', border: '1px solid #E7EAE4', borderRadius: 18, padding: '30px 20px', textAlign: 'center', marginTop: 20 }}><Icon n="lock" s={42} c={C.red} /><div style={{ fontSize: 15, fontWeight: 700, marginTop: 10 }}>접근 권한이 없습니다</div><div style={{ fontSize: 12.5, color: '#8A948C', marginTop: 5 }}>통합 관제 센터는 시설에너지관리팀 전용입니다.</div></div></div>;
+  const base = user.isMaster ? machines : machines.filter(m => m.factory === user.factory);
+  const all = base.map(m => { const s = statusOf(m.machine_name); return { ...m, s, prio: s.key === 'request' ? 0 : (s.key === 'stock' ? 1 : 2) }; }).sort((a, b) => a.prio - b.prio);
+  const reqs = all.filter(m => m.prio === 0), stock = all.filter(m => m.prio === 1).length;
+  return <div style={{ padding: '16px 16px 24px' }}>
+    <div style={{ background: '#F1F5F1', borderLeft: `5px solid ${C.green}`, borderRadius: 12, padding: '14px 16px', marginBottom: 16 }}><div style={{ fontSize: 15, fontWeight: 800, color: '#26302A' }}>{user.isMaster ? '마스터 관리자' : '시설에너지관리팀'} 통합 관제 센터</div><div style={{ fontSize: 12, color: '#6C776F', marginTop: 3 }}>전체 설비 실시간 상태 모니터링 및 정비 요청 대응</div></div>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 9, marginBottom: 18 }}>
+      <div style={{ background: C.green, color: '#fff', borderRadius: 14, padding: 13 }}><div style={{ fontSize: 26, fontWeight: 800, lineHeight: 1 }}>{all.length}</div><div style={{ fontSize: 11, color: '#9FD1B0', marginTop: 3 }}>전체 설비</div></div>
+      <div style={{ background: '#fff', border: '1px solid #F1B7B1', borderRadius: 14, padding: 13 }}><div style={{ fontSize: 26, fontWeight: 800, lineHeight: 1, color: C.red }}>{reqs.length}</div><div style={{ fontSize: 11, color: '#B23A31', marginTop: 3 }}>정비 요청</div></div>
+      <div style={{ background: '#fff', border: '1px solid #EAD9B0', borderRadius: 14, padding: 13 }}><div style={{ fontSize: 26, fontWeight: 800, lineHeight: 1, color: '#B98319' }}>{stock}</div><div style={{ fontSize: 11, color: '#B98319', marginTop: 3 }}>재고 부족</div></div>
+    </div>
+    {reqs.length > 0 && <><div style={{ fontSize: 15, fontWeight: 800, marginBottom: 10, color: '#B23A31', display: 'flex', alignItems: 'center', gap: 6 }}><Icon n="priority_high" s={20} c="#B23A31" />긴급 정비 요청</div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 20 }}>{reqs.map(m => <button key={m.id} onClick={() => openMachine(m)} style={{ textAlign: 'left', display: 'flex', alignItems: 'center', gap: 12, background: '#FDECEA', border: '1.5px solid #F1B7B1', borderRadius: 14, padding: '14px 15px', cursor: 'pointer', animation: 'pulseAlarm 1.8s infinite' }}><Icon n="warning" s={26} c={C.red} /><div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 14.5, fontWeight: 800, color: '#B23A31' }}>{m.machine_name}</div><div style={{ fontSize: 12, color: '#994039', marginTop: 2 }}>{m.factory} · {m.dept} · {m.line}</div></div><span style={{ fontSize: 12, fontWeight: 800, color: '#fff', background: C.red, padding: '6px 11px', borderRadius: 20 }}>점검</span></button>)}</div></>}
+    <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>전체 설비 현황</div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>{all.map(m => <button key={m.id} onClick={() => openMachine(m)} style={{ textAlign: 'left', display: 'flex', alignItems: 'center', gap: 12, background: '#fff', border: '1px solid #E7EAE4', borderLeft: `4px solid ${m.s.color}`, borderRadius: 13, padding: '13px 15px', cursor: 'pointer' }}><span style={{ width: 11, height: 11, borderRadius: '50%', background: m.s.dot }} /><div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 14, fontWeight: 700 }}>{m.machine_name}</div><div style={{ fontSize: 11.5, color: '#8A948C' }}>{m.dept} · {m.line}</div></div><span style={{ fontSize: 11.5, fontWeight: 700, color: m.s.color }}>{m.s.short}</span><Icon n="chevron_right" s={20} c="#C4CDC5" /></button>)}</div>
+  </div>;
+}
+
+/* ---------- 내 정보 ---------- */
+function Profile({ user, workerTag, setGeminiKey, Icon }) {
+  const keySet = !!(localStorage.getItem('kgc_gemini_key') || '');
+  const row = { display: 'flex', justifyContent: 'space-between', padding: '15px 16px', borderBottom: '1px solid #F0F2ED' };
+  return <div style={{ padding: '16px 16px 24px' }}>
+    <div style={{ background: '#fff', border: '1px solid #E7EAE4', borderRadius: 18, padding: 20, textAlign: 'center', marginBottom: 16 }}>
+      <div style={{ width: 72, height: 72, margin: '0 auto 12px', borderRadius: 22, background: 'linear-gradient(135deg,#0E5A34,#7DB94A)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 800, fontSize: 28 }}>{(user.name || 'K')[0]}</div>
+      <div style={{ fontSize: 19, fontWeight: 800 }}>{user.name}</div><div style={{ fontSize: 13, color: '#6C776F', marginTop: 3 }}>{workerTag()}</div>
+    </div>
+    <div style={{ background: '#fff', border: '1px solid #E7EAE4', borderRadius: 16, overflow: 'hidden' }}>
+      <div style={row}><span style={{ fontSize: 13, color: '#8A948C' }}>소속 공장</span><span style={{ fontSize: 13.5, fontWeight: 700 }}>{user.factory || '-'}</span></div>
+      <div style={row}><span style={{ fontSize: 13, color: '#8A948C' }}>담당 팀</span><span style={{ fontSize: 13.5, fontWeight: 700 }}>{user.dept || '-'}</span></div>
+      <div style={row}><span style={{ fontSize: 13, color: '#8A948C' }}>이메일</span><span style={{ fontSize: 13.5, fontWeight: 700 }}>{user.email}</span></div>
+      <div style={row}><span style={{ fontSize: 13, color: '#8A948C' }}>권한</span><span style={{ fontSize: 13.5, fontWeight: 700, color: user.canControl ? '#B98319' : C.green }}>{user.isMaster ? '마스터 관리자' : (user.isFacility ? '시설에너지관리팀' : '현장 작업자')}</span></div>
+      <button onClick={setGeminiKey} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', alignItems: 'center', padding: '15px 16px', background: 'transparent', border: 'none', cursor: 'pointer' }}><span style={{ fontSize: 13, color: '#8A948C' }}>Gemini API 키</span><span style={{ fontSize: 13, fontWeight: 700, color: C.green }}>{keySet ? '설정됨' : '미설정'} ›</span></button>
+    </div>
+  </div>;
+}
+
+/* ---------- SOP ---------- */
+function SopView({ sel, SOP, Icon }) {
+  return <div style={{ padding: '16px 16px 24px', position: 'relative' }} onContextMenu={e => e.preventDefault()}>
+    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'hidden', opacity: .05, zIndex: 0 }}><div style={{ fontSize: 26, fontWeight: 800, color: C.deep, transform: 'rotate(-24deg)', lineHeight: 3.4, whiteSpace: 'nowrap', letterSpacing: 2 }}>{'KGC MRO CONFIDENTIAL  '.repeat(40)}</div></div>
+    <div style={{ position: 'relative', zIndex: 1, userSelect: 'none', WebkitUserSelect: 'none' }}>
+      <div style={{ display: 'flex', gap: 9, alignItems: 'center', background: '#FDF6E9', border: '1px solid #EAD9B0', borderRadius: 13, padding: '12px 14px', marginBottom: 16 }}><Icon n="lock" s={22} c="#B98319" /><div style={{ fontSize: 12.5, color: '#8A6410', fontWeight: 600 }}>대외비 문서 · 우클릭 · 드래그 · 복사 차단</div></div>
+      <div style={{ background: '#fff', border: '1px solid #E7EAE4', borderRadius: 16, padding: 18 }}>
+        <div style={{ fontSize: 17, fontWeight: 800, marginBottom: 4 }}>표준 작업 지침서 (SOP)</div>
+        <div style={{ fontSize: 12, color: '#8A948C', marginBottom: 16 }}>{sel.machine?.machine_name || '설비'} · Rev.4</div>
+        {SOP.map((s, i) => <div key={i} style={{ marginBottom: 18 }}><div style={{ fontSize: 14.5, fontWeight: 800, color: '#1E293B', borderBottom: '2px solid #F1F5F1', paddingBottom: 8, marginBottom: 10 }}>{s.title}</div><div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>{s.items.map((it, j) => <div key={j} style={{ display: 'flex', gap: 10, fontSize: 13, color: '#475569', lineHeight: 1.55 }}><Icon n="check" s={18} c={C.lime} /><span>{it}</span></div>)}</div></div>)}
+      </div>
+    </div>
+  </div>;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
